@@ -1,7 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, existsSync, readFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  symlinkSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,4 +65,45 @@ test('bench without a run fails with a hint', () => {
   const bench = run(['bench', '--dir', dir]);
   assert.equal(bench.status, 1);
   assert.match(bench.stderr, /ako init/);
+});
+
+test('an installed `ako` symlink runs the command instead of exiting silently', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ako-cli-'));
+  const link = join(dir, 'ako');
+  symlinkSync(cli, link);
+  const result = spawnSync(process.execPath, [link, '--version'], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), '0.1.0');
+});
+
+test('a checkout path containing spaces still runs the command', () => {
+  const dir = join(mkdtempSync(join(tmpdir(), 'ako-cli-')), 'with space');
+  mkdirSync(dir);
+  const copy = join(dir, 'index.mjs');
+  copyFileSync(cli, copy);
+  const result = spawnSync(process.execPath, [copy, '--version'], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), '0.1.0');
+});
+
+test('--dir without a value is rejected before touching the filesystem', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ako-cli-'));
+  const init = run(['init', '--dir'], dir);
+  assert.equal(init.status, 2);
+  assert.match(init.stderr, /--dir requires a value/);
+  assert.equal(existsSync(join(dir, 'ako.manifest.json')), false);
+
+  const bench = run(['bench', '--dir', '--dry-run'], dir);
+  assert.equal(bench.status, 2);
+  assert.match(bench.stderr, /--dir requires a value/);
+  assert.equal(existsSync(join(dir, 'ako.manifest.json')), false);
+});
+
+test('concurrent init runs leave exactly one winner and never overwrite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ako-cli-'));
+  const { main } = await import('../src/index.mjs');
+  const codes = await Promise.all(Array.from({ length: 8 }, () => main(['init', '--dir', dir])));
+  assert.equal(codes.filter((code) => code === 0).length, 1, `codes=${codes.join(',')}`);
+  assert.equal(codes.filter((code) => code === 1).length, 7, `codes=${codes.join(',')}`);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'ako.manifest.json'), 'utf8')).tool, 'ako-cli');
 });
